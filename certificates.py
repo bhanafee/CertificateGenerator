@@ -54,30 +54,53 @@ def _font_search_dirs():
     return []
 
 
-def _find_ttf(font_name):
-    """Walk system font directories for a TTF/OTF file matching font_name (case-insensitive)."""
+def _find_font(font_name):
+    """Search system font dirs for font_name. Returns (path, subfont_index) or (None, None).
+
+    Checks TTF/OTF files by filename, then searches inside TTC collections by full face name.
+    """
     target = font_name.strip().lower()
+    ttc_candidates = []
+
     for directory in _font_search_dirs():
         if not os.path.isdir(directory):
             continue
         for dirpath, _, filenames in os.walk(directory):
             for filename in filenames:
                 base, ext = os.path.splitext(filename)
-                if ext.lower() in (".ttf", ".otf") and base.lower() == target:
-                    return os.path.join(dirpath, filename)
-    return None
+                ext = ext.lower()
+                path = os.path.join(dirpath, filename)
+                if ext in (".ttf", ".otf") and base.lower() == target:
+                    return path, None
+                if ext == ".ttc":
+                    ttc_candidates.append(path)
+
+    # Fall back to searching face names inside TTC collections.
+    for path in ttc_candidates:
+        try:
+            from fontTools.ttLib import TTCollection
+            ttc = TTCollection(path)
+            for i, font in enumerate(ttc.fonts):
+                full_name = font["name"].getDebugName(4) or ""
+                if full_name.strip().lower() == target:
+                    return path, i
+        except Exception:
+            continue
+
+    return None, None
 
 
 def resolve_font(font_name):
-    """Return the reportlab font name, registering a TTF if needed."""
+    """Return the reportlab font name, registering the font file if needed."""
     normalized = font_name.strip().lower()
     if normalized in STANDARD_FONT_MAP:
         return STANDARD_FONT_MAP[normalized]
 
-    ttf_path = _find_ttf(font_name)
-    if ttf_path:
+    path, subfont_index = _find_font(font_name)
+    if path:
         try:
-            pdfmetrics.registerFont(TTFont(font_name, ttf_path))
+            kwargs = {} if subfont_index is None else {"subfontIndex": subfont_index}
+            pdfmetrics.registerFont(TTFont(font_name, path, **kwargs))
             return font_name
         except Exception as exc:
             print(f"Warning: could not register font '{font_name}' ({exc}); falling back to Times-Roman",
